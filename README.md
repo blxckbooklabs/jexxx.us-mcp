@@ -1,6 +1,33 @@
 # JEXXXUS | MCP
 
-MCP server for the JEXXXUS vault and creator tools. It exposes JEXXXUS tools to MCP clients (Claude Desktop, Cursor, etc.) through the **JEXXXUS | API** — the same authenticated surface used by JEXXXUS | CLI.
+MCP server for a JEXXXUS account. It exposes the signed-in user's own vault and creator tools to MCP clients (Claude, Cursor, Muse, Grok, and others) through `https://api.jexxx.us`.
+
+## Get started
+
+Node.js 20 or newer. No xdmin, Clerk, or Supabase credentials.
+
+Add the server to your MCP client:
+
+```json
+{
+  "mcpServers": {
+    "jexxxus": {
+      "command": "npx",
+      "args": ["-y", "-p", "@jexxxus/mcp", "jexxxus-mcp"]
+    }
+  }
+}
+```
+
+Sign in with your own account:
+
+```bash
+npx -y -p @jexxxus/mcp jexxxus-mcp auth login
+```
+
+Approve the device code at `https://secure.jexxx.us/auth/cli`. The session is stored in `~/.jexxxus/credentials.json` (mode `0600`). If you already ran `jexxxus auth login`, the MCP server reuses that session.
+
+Then ask the agent to call `tools/list` and `jexxxus_account_summary`. Reads and writes use your account only. Destructive tools stop until you pass `confirm: true`.
 
 - **Secure by default**: HTTPS-only API endpoints, no secrets committed, no Supabase/Clerk/admin keys required from users.
 - **Same login as CLI**: authenticate with `secure.jexxx.us` device authorization; credentials are stored locally at `~/.jexxxus/credentials.json` (mode `0600`), same as `jexxxus auth login`.
@@ -11,10 +38,17 @@ MCP server for the JEXXXUS vault and creator tools. It exposes JEXXXUS tools to 
 - Node.js 20+
 - A JEXXXUS account (sign in via secure.jexxx.us)
 
-## Install / build
+## Install
 
 ```bash
-git clone git@github.com:blxckbooklabs/jexxx.us-mcp.git
+npm install -g @jexxxus/mcp
+jexxxus-mcp auth login
+```
+
+Source checkout, for development:
+
+```bash
+git clone https://github.com/blxckbooklabs/jexxx.us-mcp.git
 cd jexxx.us-mcp
 npm install
 npm run build
@@ -40,20 +74,7 @@ npx jexxxus-mcp auth logout  # deletes local credentials
 
 ## Configure an MCP client
 
-Run the server over stdio. Example (Claude Desktop / generic MCP client config):
-
-```json
-{
-  "mcpServers": {
-    "jexxxus": {
-      "command": "node",
-      "args": ["/absolute/path/to/jexxx.us-mcp/dist/index.js"]
-    }
-  }
-}
-```
-
-Or during development:
+The npm command above is the supported setup. A local build can use:
 
 ```json
 {
