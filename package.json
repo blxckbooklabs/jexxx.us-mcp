@@ -1,8 +1,12 @@
 {
   "name": "@jexxxus/mcp",
-  "version": "0.1.1",
-  "description": "MCP server for a JEXXXUS account. Sign in with your own device login and use your own vault tools.",
-  "keywords": ["jexxxus", "mcp", "modelcontextprotocol"],
+  "version": "0.1.2",
+  "description": "JEXXXUS | MCP. Connect an MCP client to a signed-in JEXXXUS account.",
+  "keywords": [
+    "jexxxus",
+    "mcp",
+    "modelcontextprotocol"
+  ],
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
