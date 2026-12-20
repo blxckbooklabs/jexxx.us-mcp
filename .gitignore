@@ -23,3 +23,6 @@ pnpm-debug.log*
 # test/coverage
 coverage/
 .tmp/
+
+# deepsec
+.deepsec/
