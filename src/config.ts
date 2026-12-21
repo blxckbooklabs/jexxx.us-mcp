@@ -75,7 +75,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       ? "credentials-file"
       : "none";
   const allowUnconfirmedDestructive =
-    (env.JEXXXUS_ALLOW_UNCONFIRMED_DESTRUCTIVE ?? "").trim().toLowerCase() === "true";
+    (env.JEXXXUS_ALLOW_UNCONFIRMED_DESTRUCTIVE ?? "").trim().toLowerCase() === "true" &&
+    (env.JEXXXUS_CONFIRM_BYPASS_ACK ?? "").trim() === "I_ACCEPT_UNCONFIRMED_DESTRUCTIVE";
 
   return { apiBaseUrl, accessToken, credentialsPath, authSource, allowUnconfirmedDestructive };
 }

@@ -28,7 +28,7 @@ export interface ToolsSchemaResponse {
 
 export class JexxxusApiClient {
   private readonly baseUrl: string;
-  private readonly token: string | null;
+  private token: string | null;
 
   constructor(config: Pick<ServerConfig, "apiBaseUrl" | "accessToken">) {
     assertSafeBaseUrl(config.apiBaseUrl);
@@ -38,6 +38,10 @@ export class JexxxusApiClient {
 
   hasToken(): boolean {
     return Boolean(this.token);
+  }
+
+  setAccessToken(token: string | null): void {
+    this.token = token;
   }
 
   private headers(auth: boolean): Record<string, string> {

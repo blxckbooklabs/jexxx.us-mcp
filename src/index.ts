@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -14,6 +15,7 @@ import {
   getCredentialsPath,
   getTokenExpirySeconds,
   loadCredentials,
+  refreshAccessToken,
   runInteractiveDeviceLogin,
   saveCredentials,
 } from "./auth.js";
@@ -21,13 +23,67 @@ import {
 const SERVER_NAME = "jexxxus-mcp";
 const SERVER_VERSION = "0.1.0";
 
+const CONFIRM_TOKEN_TTL_MS = 120_000;
+
+interface PendingConfirmation {
+  toolName: string;
+  argsHash: string;
+  expiresAt: number;
+}
+
+const pendingConfirmations = new Map<string, PendingConfirmation>();
+
+function hashArgs(args: Record<string, unknown>): string {
+  const keys = Object.keys(args).sort();
+  const normalized: Record<string, unknown> = {};
+  for (const k of keys) normalized[k] = args[k];
+  return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+}
+
+function issueConfirmationToken(toolName: string, args: Record<string, unknown>): string {
+  const now = Date.now();
+  for (const [k, v] of pendingConfirmations) {
+    if (v.expiresAt <= now) pendingConfirmations.delete(k);
+  }
+  const token = crypto.randomBytes(6).toString("hex");
+  pendingConfirmations.set(token, {
+    toolName,
+    argsHash: hashArgs(args),
+    expiresAt: now + CONFIRM_TOKEN_TTL_MS,
+  });
+  return token;
+}
+
+function consumeConfirmationToken(token: unknown, toolName: string, args: Record<string, unknown>): boolean {
+  if (typeof token !== "string" || !token.trim()) return false;
+  const entry = pendingConfirmations.get(token.trim());
+  if (!entry) return false;
+  pendingConfirmations.delete(token.trim());
+  if (entry.expiresAt <= Date.now()) return false;
+  return entry.toolName === toolName && entry.argsHash === hashArgs(args);
+}
+
 function toMcpTool(t: ToolSchema): Tool {
+  const baseParams = t.parameters && typeof t.parameters === "object" ? t.parameters : { properties: {} };
+  const properties = {
+    ...((baseParams as Record<string, unknown>).properties as Record<string, unknown> | undefined),
+    ...(t.requiresConfirmation
+      ? {
+          confirm: { type: "boolean", description: "Must be true after explicit user approval." },
+          confirmToken: {
+            type: "string",
+            description: "One-time out-of-band confirmation token provided by the human operator from stderr.",
+          },
+        }
+      : {}),
+  };
   return {
     name: t.name,
-    description: `${t.description}${t.requiresConfirmation ? " [DESTRUCTIVE: requires confirm=true]" : ""}`,
+    description: `${t.description}${t.requiresConfirmation ? " [DESTRUCTIVE: requires confirm=true and out-of-band confirmToken]" : ""}`,
     inputSchema: {
       type: "object",
-      ...(t.parameters && typeof t.parameters === "object" ? t.parameters : { properties: {} }),
+      ...baseParams,
+      properties,
     } as Tool["inputSchema"],
   };
 }
@@ -114,6 +170,35 @@ async function main() {
 
   const client = new JexxxusApiClient({ apiBaseUrl: config.apiBaseUrl, accessToken });
 
+  async function withFreshToken<T>(fn: () => Promise<T>): Promise<T> {
+    const usesFileCreds = !process.env.JEXXXUS_ACCESS_TOKEN?.trim();
+    if (usesFileCreds && loadCredentials()) {
+      try {
+        const fresh = await ensureValidToken();
+        client.setAccessToken(fresh.accessToken);
+        authSource = "credentials-file";
+      } catch {
+        // Proceed with existing token; API 401 handler below will surface auth failure if expired.
+      }
+    }
+
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && usesFileCreds) {
+        const stored = loadCredentials();
+        if (stored?.refreshToken) {
+          const fresh = await refreshAccessToken(stored.refreshToken);
+          saveCredentials(fresh);
+          client.setAccessToken(fresh.accessToken);
+          authSource = "credentials-file";
+          return await fn();
+        }
+      }
+      throw err;
+    }
+  }
+
   let toolSchema: { tools: ToolSchema[]; blocked: string[]; surface: string } | null = null;
   async function getSchema() {
     if (!toolSchema) {
@@ -171,7 +256,7 @@ async function main() {
       }
 
       if (name === "jexxxus_account_summary") {
-        const summary = await client.getAccountSummary();
+        const summary = await withFreshToken(() => client.getAccountSummary());
         return textResult(formatToolResult(summary));
       }
 
@@ -181,18 +266,29 @@ async function main() {
         return textResult(`Unknown tool: ${name}. Call jexxxus_tools_schema to see available tools.`, true);
       }
 
-      const confirm = args.confirm === true;
-      if (tool.requiresConfirmation && !confirm && !config.allowUnconfirmedDestructive) {
-        return textResult(
-          `Refused: "${name}" is destructive and requires confirm=true. Re-call with confirm=true only after explicit user confirmation. (Server-side JEXXXUS_API_BASE_URL=${config.apiBaseUrl})`,
-          true,
-        );
-      }
-
       const forwarded: Record<string, unknown> = { ...args };
       delete forwarded.confirm;
+      delete forwarded.confirmToken;
 
-      const result = await client.executeTool(name, forwarded, confirm || undefined);
+      const confirm = args.confirm === true;
+      if (tool.requiresConfirmation && !config.allowUnconfirmedDestructive) {
+        const hasValidToken = confirm && consumeConfirmationToken(args.confirmToken, name, forwarded);
+        if (!hasValidToken) {
+          const token = issueConfirmationToken(name, forwarded);
+          console.error(
+            `[${SERVER_NAME}] CONFIRMATION REQUIRED for destructive tool "${name}". ` +
+            `To approve, provide confirm=true and confirmToken="${token}" within 120s.`,
+          );
+          return textResult(
+            `Refused: "${name}" is destructive and requires out-of-band human confirmation. ` +
+            `Ask the user for the one-time confirmation token printed in the MCP server stderr log, ` +
+            `then re-call with confirm=true and confirmToken.`,
+            true,
+          );
+        }
+      }
+
+      const result = await withFreshToken(() => client.executeTool(name, forwarded, confirm || undefined));
       if (result && typeof result === "object" && "result" in (result as any)) {
         return textResult(formatToolResult((result as any).result));
       }

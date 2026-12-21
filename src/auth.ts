@@ -1,4 +1,4 @@
-import { exec } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,11 +26,25 @@ interface CredentialsFile {
 const CREDS_DIR = path.join(os.homedir(), ".jexxxus");
 const CREDS_PATH = path.join(CREDS_DIR, "credentials.json");
 
+const SAFE_HOSTNAME_RE = /^[a-z0-9.-]+$/i;
+const SHELL_META_RE = /[`$()|&;<>\\\r\n\0"']/;
+
 export function getSecureBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const v = (env.JEXXXUS_SECURE_URL ?? "").trim();
   if (!v) return "https://secure.jexxx.us";
   const url = new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`);
-  const isLocal = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.username || url.password) {
+    throw new Error("JEXXXUS_SECURE_URL must not contain credentials.");
+  }
+  const host = url.hostname.toLowerCase();
+  if (!SAFE_HOSTNAME_RE.test(host)) {
+    throw new Error("JEXXXUS_SECURE_URL contains an invalid hostname.");
+  }
+  const isLocal = host === "localhost" || host === "127.0.0.1";
+  const isJexxxus = host === "jexxx.us" || host.endsWith(".jexxx.us");
+  if (!isJexxxus && !isLocal) {
+    throw new Error("JEXXXUS_SECURE_URL must be an https://*.jexxx.us host (or localhost/127.0.0.1 for dev).");
+  }
   if (url.protocol !== "https:" && !isLocal) {
     throw new Error("JEXXXUS_SECURE_URL must be https (or http://localhost for dev).");
   }
@@ -135,8 +149,28 @@ export async function startDeviceAuth(): Promise<{ userCode: string; codeVerifie
 
 export function openBrowser(url: string): void {
   try {
-    const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
-    exec(`${cmd} "${url}"`);
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    const isLocal = host === "localhost" || host === "127.0.0.1";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
+      return;
+    }
+    if (!SAFE_HOSTNAME_RE.test(host)) {
+      return;
+    }
+    const safeUrl = parsed.toString();
+    if (SHELL_META_RE.test(safeUrl)) {
+      return;
+    }
+    const [cmd, args]: [string, string[]] =
+      process.platform === "darwin"
+        ? ["open", [safeUrl]]
+        : process.platform === "win32"
+          ? ["cmd.exe", ["/c", "start", "", safeUrl]]
+          : ["xdg-open", [safeUrl]];
+    const child = spawn(cmd, args, { stdio: "ignore", detached: true, shell: false });
+    child.on("error", () => { /* headless or missing opener */ });
+    child.unref();
   } catch { /* headless */ }
 }
 
