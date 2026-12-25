@@ -217,8 +217,23 @@ export async function refreshAccessToken(refreshToken: string): Promise<Credenti
     const body = await res.json().catch(() => ({} as any));
     throw new Error((body as any)?.error ?? `Token refresh failed (${res.status}). Run login again.`);
   }
-  const data = (await res.json()) as { accessToken: string; expiresAt: string; userId: string; email: string; fullName?: string; username?: string | null; imageUrl?: string | null };
+  const data = (await res.json()) as {
+    accessToken: string;
+    refreshToken?: string;
+    expiresAt: string;
+    userId: string;
+    email: string;
+    fullName?: string;
+    username?: string | null;
+    imageUrl?: string | null;
+  };
   const existing = loadCredentials();
+  // secure.jexxx.us rotates the refresh token on every refresh — persist the
+  // replacement so subsequent refreshes do not fail with "Invalid refresh token".
+  const nextRefreshToken =
+    typeof data.refreshToken === "string" && data.refreshToken.length > 0
+      ? data.refreshToken
+      : refreshToken;
   return {
     userId: data.userId,
     email: data.email,
@@ -226,7 +241,7 @@ export async function refreshAccessToken(refreshToken: string): Promise<Credenti
     username: data.username !== undefined ? data.username : existing?.username,
     imageUrl: data.imageUrl !== undefined ? data.imageUrl : existing?.imageUrl,
     accessToken: data.accessToken,
-    refreshToken,
+    refreshToken: nextRefreshToken,
     expiresAt: data.expiresAt,
     refreshedAt: new Date().toISOString(),
   };
