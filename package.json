@@ -1,6 +1,6 @@
 {
   "name": "@jexxxus/mcp",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "JEXXXUS | MCP. Connect an MCP client to a signed-in JEXXXUS account.",
   "keywords": [
     "jexxxus",
