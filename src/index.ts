@@ -21,9 +21,12 @@ import {
 } from "./auth.js";
 
 const SERVER_NAME = "jexxxus-mcp";
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.1.4";
 
 const CONFIRM_TOKEN_TTL_MS = 120_000;
+const MAX_PENDING_CONFIRMATIONS = 32;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const SENSITIVE_KEY_RE = /token|secret|password|key|auth|cookie/i;
 
 interface PendingConfirmation {
   toolName: string;
@@ -33,11 +36,43 @@ interface PendingConfirmation {
 
 const pendingConfirmations = new Map<string, PendingConfirmation>();
 
+function sanitizeValue(val: unknown, depth = 0): unknown {
+  if (depth > 12 || val === null || typeof val !== "object") return val;
+  if (Array.isArray(val)) return val.map((v) => sanitizeValue(v, depth + 1));
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    out[k] = sanitizeValue((val as Record<string, unknown>)[k], depth + 1);
+  }
+  return out;
+}
+
 function hashArgs(args: Record<string, unknown>): string {
-  const keys = Object.keys(args).sort();
-  const normalized: Record<string, unknown> = {};
-  for (const k of keys) normalized[k] = args[k];
-  return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+  return crypto.createHash("sha256").update(JSON.stringify(sanitizeValue(args))).digest("hex");
+}
+
+function summarizeArgsForStderr(args: Record<string, unknown>): string {
+  const redacted = Object.create(null) as Record<string, unknown>;
+  for (const k of Object.keys(args)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    const v = args[k];
+    if (SENSITIVE_KEY_RE.test(k)) {
+      redacted[k] = "[REDACTED]";
+    } else if (typeof v === "string" && v.length > 120) {
+      redacted[k] = `${v.slice(0, 120)}…(${v.length} chars)`;
+    } else {
+      redacted[k] = v;
+    }
+  }
+  const json = JSON.stringify(redacted);
+  return json.length > 320 ? `${json.slice(0, 320)}…` : json;
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function issueConfirmationToken(toolName: string, args: Record<string, unknown>): string {
@@ -45,7 +80,12 @@ function issueConfirmationToken(toolName: string, args: Record<string, unknown>)
   for (const [k, v] of pendingConfirmations) {
     if (v.expiresAt <= now) pendingConfirmations.delete(k);
   }
-  const token = crypto.randomBytes(6).toString("hex");
+  while (pendingConfirmations.size >= MAX_PENDING_CONFIRMATIONS) {
+    const oldest = pendingConfirmations.keys().next().value;
+    if (oldest !== undefined) pendingConfirmations.delete(oldest);
+    else break;
+  }
+  const token = crypto.randomBytes(12).toString("hex");
   pendingConfirmations.set(token, {
     toolName,
     argsHash: hashArgs(args),
@@ -56,11 +96,22 @@ function issueConfirmationToken(toolName: string, args: Record<string, unknown>)
 
 function consumeConfirmationToken(token: unknown, toolName: string, args: Record<string, unknown>): boolean {
   if (typeof token !== "string" || !token.trim()) return false;
-  const entry = pendingConfirmations.get(token.trim());
-  if (!entry) return false;
-  pendingConfirmations.delete(token.trim());
-  if (entry.expiresAt <= Date.now()) return false;
-  return entry.toolName === toolName && entry.argsHash === hashArgs(args);
+  const candidate = token.trim();
+  let matchedKey: string | null = null;
+  let matchedEntry: PendingConfirmation | null = null;
+  for (const [k, v] of pendingConfirmations) {
+    if (timingSafeHexEqual(k, candidate)) {
+      matchedKey = k;
+      matchedEntry = v;
+    }
+  }
+  if (!matchedKey || !matchedEntry) return false;
+  pendingConfirmations.delete(matchedKey);
+  if (matchedEntry.expiresAt <= Date.now()) return false;
+  return (
+    matchedEntry.toolName === toolName &&
+    timingSafeHexEqual(matchedEntry.argsHash, hashArgs(args))
+  );
 }
 
 function toMcpTool(t: ToolSchema): Tool {
@@ -266,7 +317,7 @@ async function main() {
         return textResult(`Unknown tool: ${name}. Call jexxxus_tools_schema to see available tools.`, true);
       }
 
-      const forwarded: Record<string, unknown> = { ...args };
+      const forwarded = sanitizeValue(args) as Record<string, unknown>;
       delete forwarded.confirm;
       delete forwarded.confirmToken;
 
@@ -275,13 +326,14 @@ async function main() {
         const hasValidToken = confirm && consumeConfirmationToken(args.confirmToken, name, forwarded);
         if (!hasValidToken) {
           const token = issueConfirmationToken(name, forwarded);
+          const summary = summarizeArgsForStderr(forwarded);
           console.error(
-            `[${SERVER_NAME}] CONFIRMATION REQUIRED for destructive tool "${name}". ` +
+            `[${SERVER_NAME}] CONFIRMATION REQUIRED for destructive tool "${name}" args=${summary}. ` +
             `To approve, provide confirm=true and confirmToken="${token}" within 120s.`,
           );
           return textResult(
             `Refused: "${name}" is destructive and requires out-of-band human confirmation. ` +
-            `Ask the user for the one-time confirmation token printed in the MCP server stderr log, ` +
+            `Ask the user to review the arguments and provide the one-time confirmation token printed in the MCP server stderr log, ` +
             `then re-call with confirm=true and confirmToken.`,
             true,
           );

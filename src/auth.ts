@@ -79,13 +79,23 @@ export function loadCredentials(): Credentials | null {
 export function saveCredentials(creds: Credentials): void {
   const p = getCredentialsPath();
   const dir = path.dirname(p);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { mode: 0o700, recursive: true });
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { mode: 0o700, recursive: true });
+  } else {
+    try {
+      const st = fs.statSync(dir);
+      if ((st.mode & 0o777) !== 0o700) fs.chmodSync(dir, 0o700);
+    } catch { /* best effort */ }
+  }
   let existing: CredentialsFile = {};
   if (fs.existsSync(p)) {
     try { existing = JSON.parse(fs.readFileSync(p, "utf-8")) as CredentialsFile; } catch { existing = {}; }
   }
   const content = JSON.stringify({ ...existing, credentials: creds }, null, 2);
-  fs.writeFileSync(p, content, { mode: 0o600 });
+  const tmp = path.join(dir, `.credentials.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  fs.writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
+  try { fs.chmodSync(tmp, 0o600); } catch { /* best effort */ }
+  fs.renameSync(tmp, p);
   try { fs.chmodSync(p, 0o600); } catch { /* best effort */ }
 }
 
@@ -137,6 +147,7 @@ export async function startDeviceAuth(): Promise<{ userCode: string; codeVerifie
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ codeChallenge }),
+    redirect: "error",
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
@@ -182,6 +193,7 @@ export async function pollDeviceAuth(userCode: string, codeVerifier: string, tim
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ userCode, codeVerifier }),
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
     const data = (await res.json().catch(() => ({}))) as Partial<PollResponse>;
@@ -211,6 +223,7 @@ export async function refreshAccessToken(refreshToken: string): Promise<Credenti
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ refreshToken }),
+    redirect: "error",
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
@@ -247,13 +260,23 @@ export async function refreshAccessToken(refreshToken: string): Promise<Credenti
   };
 }
 
+let inflightRefresh: Promise<Credentials> | null = null;
+
 export async function ensureValidToken(): Promise<Credentials> {
   const creds = loadCredentials();
   if (!creds) throw new Error("Not authenticated. Run: jexxxus-mcp auth login");
   if (isTokenValid(creds) && getTokenExpirySeconds(creds) > 45) return creds;
-  const fresh = await refreshAccessToken(creds.refreshToken);
-  saveCredentials(fresh);
-  return fresh;
+  if (!inflightRefresh) {
+    inflightRefresh = refreshAccessToken(creds.refreshToken)
+      .then((fresh) => {
+        saveCredentials(fresh);
+        return fresh;
+      })
+      .finally(() => {
+        inflightRefresh = null;
+      });
+  }
+  return inflightRefresh;
 }
 
 export async function promptYesNo(question: string): Promise<boolean> {

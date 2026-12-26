@@ -101,15 +101,15 @@ On startup the server loads the live tool schema from `JEXXXUS | API` (`GET /api
 
 Tool calls are proxied to `POST /api/v1/tools/execute` with your Bearer token. The API enforces the same auth/RLS rules as the CLI.
 
-### Destructive actions
+### Destructive actions & confirmation guardrail
 
-Tools marked destructive by the JEXXXUS schema require `confirm: true`.
+Tools marked destructive by the JEXXXUS schema require both `confirm: true` and a one-time, args-bound `confirmToken` (valid for 120s) printed to the MCP server's `stderr` log along with a redacted summary of the arguments:
 
 ```json
-{ "name": "add_note", "arguments": { "body": "..." , "confirm": true } }
+{ "name": "add_note", "arguments": { "body": "...", "confirm": true, "confirmToken": "<token-from-stderr>" } }
 ```
 
-The MCP server refuses destructive calls locally unless `confirm=true` (defense in depth; the API also enforces confirmation).
+**Trust boundary:** The `confirm` / `confirmToken` gate is a **client-side human-in-the-loop discipline guardrail** designed to prevent accidental or unintended AI writes when the agent only has MCP access (and cannot read local `stderr` log files). It is **not** a cryptographic security boundary against a compromised bearer token or a local agent that has shell/file read access to the MCP server's `stderr` logs.
 
 ## Configuration
 
@@ -117,11 +117,11 @@ See [`.env.example`](.env.example). No backend secrets.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `JEXXXUS_API_BASE_URL` | `https://api.jexxx.us` | JEXXXUS API base (HTTPS required except localhost) |
-| `JEXXXUS_SECURE_URL` | `https://secure.jexxx.us` | secure.jexxx.us base for device auth |
+| `JEXXXUS_API_BASE_URL` | `https://api.jexxx.us` | JEXXXUS API base (strictly `https://*.jexxx.us` or loopback) |
+| `JEXXXUS_SECURE_URL` | `https://secure.jexxx.us` | secure.jexxx.us base for device auth (`https://*.jexxx.us` or loopback) |
 | `JEXXXUS_CREDENTIALS_PATH` | `~/.jexxxus/credentials.json` | CLI/MCP credentials file |
 | `JEXXXUS_ACCESS_TOKEN` | *(empty)* | Advanced/local pre-issued Bearer token (prefer device login) |
-| `JEXXXUS_ALLOW_UNCONFIRMED_DESTRUCTIVE` | `false` | Dangerous override; not recommended |
+| `JEXXXUS_ALLOW_UNCONFIRMED_DESTRUCTIVE` | `false` | Dangerous override (also requires `JEXXXUS_CONFIRM_BYPASS_ACK=I_ACCEPT_UNCONFIRMED_DESTRUCTIVE`); not recommended |
 
 ## Security
 

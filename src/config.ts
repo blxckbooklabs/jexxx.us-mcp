@@ -24,12 +24,26 @@ function isHttpsUrl(value: string): boolean {
   }
 }
 
+const SAFE_HOSTNAME_RE = /^[a-z0-9.-]+$/i;
+
 function normalizeBaseUrl(value: string | undefined): string {
   const raw = (value ?? "").trim() || DEFAULT_API_BASE_URL;
   const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
   const url = new URL(withScheme);
-  // Enforce HTTPS except explicit localhost for local dev.
-  const isLocal = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.username || url.password) {
+    throw new Error("JEXXXUS_API_BASE_URL must not contain embedded credentials.");
+  }
+  const host = url.hostname.toLowerCase();
+  if (!SAFE_HOSTNAME_RE.test(host)) {
+    throw new Error("JEXXXUS_API_BASE_URL contains an invalid hostname.");
+  }
+  const isLocal = host === "localhost" || host === "127.0.0.1";
+  const isJexxxus = host === "jexxx.us" || host.endsWith(".jexxx.us");
+  if (!isJexxxus && !isLocal) {
+    throw new Error(
+      `JEXXXUS_API_BASE_URL must be an https://*.jexxx.us host (or localhost/127.0.0.1 for dev); got ${host}.`,
+    );
+  }
   if (url.protocol !== "https:" && !isLocal) {
     throw new Error(
       `JEXXXUS_API_BASE_URL must be https (got ${url.protocol}//${url.host}). Use https://api.jexxx.us or http://localhost for local dev.`,
@@ -92,9 +106,5 @@ export function redactForLog(config: ServerConfig) {
 }
 
 export function assertSafeBaseUrl(url: string): void {
-  if (!isHttpsUrl(url)) {
-    const u = new URL(url);
-    const isLocal = u.hostname === "localhost" || u.hostname === "127.0.0.1";
-    if (!isLocal) throw new Error("Refusing non-HTTPS JEXXXUS API base URL.");
-  }
+  normalizeBaseUrl(url);
 }
